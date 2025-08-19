@@ -375,11 +375,15 @@ class FlowDPMSolverMultistepScheduler(SchedulerMixin, ConfigMixin):
                 "1.0.0",
                 "Passing `timesteps` is deprecated and has no effect as model output conversion is now handled via an internal counter `self.step_index`",
             )
+        # sample = sample.to(model_output.device)
+        model_output = model_output.to("cpu")
+        if isinstance(sample, torch.Tensor):
+            sample = sample.to("cpu")
 
         # DPM-Solver++ needs to solve an integral of the data prediction model.
         if self.config.algorithm_type in ["dpmsolver++", "sde-dpmsolver++"]:
             if self.config.prediction_type == "flow_prediction":
-                sigma_t = self.sigmas[self.step_index]
+                sigma_t = self.sigmas[self.step_index].to(model_output.device)
                 x0_pred = sample - sigma_t * model_output
             else:
                 raise ValueError(
@@ -395,7 +399,7 @@ class FlowDPMSolverMultistepScheduler(SchedulerMixin, ConfigMixin):
         # DPM-Solver needs to solve an integral of the noise prediction model.
         elif self.config.algorithm_type in ["dpmsolver", "sde-dpmsolver"]:
             if self.config.prediction_type == "flow_prediction":
-                sigma_t = self.sigmas[self.step_index]
+                sigma_t = self.sigmas[self.step_index].to(model_output.device)
                 epsilon = sample - (1 - sigma_t) * model_output
             else:
                 raise ValueError(
@@ -404,7 +408,7 @@ class FlowDPMSolverMultistepScheduler(SchedulerMixin, ConfigMixin):
                 )
 
             if self.config.thresholding:
-                sigma_t = self.sigmas[self.step_index]
+                sigma_t = self.sigmas[self.step_index].to(model_output.device)
                 x0_pred = sample - sigma_t * model_output
                 x0_pred = self._threshold_sample(x0_pred)
                 epsilon = model_output + x0_pred
@@ -456,10 +460,15 @@ class FlowDPMSolverMultistepScheduler(SchedulerMixin, ConfigMixin):
 
         sigma_t, sigma_s = self.sigmas[self.step_index + 1], self.sigmas[
             self.step_index]  # pyright: ignore
+        sigma_t = sigma_t.to(model_output.device)
+        sigma_s = sigma_s.to(model_output.device)
+        sample = sample.to(model_output.device)
+
         alpha_t, sigma_t = self._sigma_to_alpha_sigma_t(sigma_t)
         alpha_s, sigma_s = self._sigma_to_alpha_sigma_t(sigma_s)
         lambda_t = torch.log(alpha_t) - torch.log(sigma_t)
         lambda_s = torch.log(alpha_s) - torch.log(sigma_s)
+
 
         h = lambda_t - lambda_s
         if self.config.algorithm_type == "dpmsolver++":
@@ -751,6 +760,7 @@ class FlowDPMSolverMultistepScheduler(SchedulerMixin, ConfigMixin):
                               self.config.lower_order_final and
                               len(self.timesteps) < 15)
 
+        sample.to(model_output.device)
         model_output = self.convert_model_output(model_output, sample=sample)
         for i in range(self.config.solver_order - 1):
             self.model_outputs[i] = self.model_outputs[i + 1]

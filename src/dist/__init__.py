@@ -44,7 +44,7 @@ def set_multi_gpus_devices(ulysses_degree, ring_degree):
     if ulysses_degree > 1 or ring_degree > 1:
         if get_sp_group is None:
             raise RuntimeError("xfuser is not installed.")
-        dist.init_process_group("nccl")
+        dist.init_process_group("ccl")
         print('parallel inference enabled: ulysses_degree=%d ring_degree=%d rank=%d world_size=%d' % (
             ulysses_degree, ring_degree, dist.get_rank(),
             dist.get_world_size()))
@@ -54,9 +54,9 @@ def set_multi_gpus_devices(ulysses_degree, ring_degree):
         initialize_model_parallel(sequence_parallel_degree=dist.get_world_size(),
                 ring_degree=ring_degree,
                 ulysses_degree=ulysses_degree)
-        # device = torch.device("cuda:%d" % dist.get_rank())
-        device = torch.device(f"cuda:{get_world_group().local_rank}")
+        # device = torch.device("xpu:%d" % dist.get_rank())
+        device = torch.device(f"xpu:{get_world_group().local_rank}")
         print('rank=%d device=%s' % (get_world_group().rank, str(device)))
     else:
-        device = "cuda"
+        device = "xpu"
     return device

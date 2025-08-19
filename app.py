@@ -104,7 +104,7 @@ class Config:
 def load_wav2vec_models(wav2vec_model_dir):
     """Load Wav2Vec models for audio feature extraction."""
     processor = Wav2Vec2Processor.from_pretrained(wav2vec_model_dir)
-    model = Wav2Vec2Model.from_pretrained(wav2vec_model_dir).eval().to("cuda")
+    model = Wav2Vec2Model.from_pretrained(wav2vec_model_dir).eval().to("xpu")
     model.requires_grad_(False)
     return processor, model
 
@@ -352,7 +352,7 @@ def generate(
         last_frames = init_frames + partial_video_length
 
         del input_video, input_video_mask, partial_audio_embeds
-        torch.cuda.empty_cache()  # Release unused memory
+        torch.xpu.empty_cache()  # Release unused memory
             
     # Save generated video
     video_path = os.path.join(save_path, f"{timestamp}.mp4")
@@ -370,9 +370,9 @@ def generate(
     video_clip.write_videofile(video_audio_path, codec="libx264", audio_codec="aac", threads=2)
 
     gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
-        torch.cuda.ipc_collect()
+    if torch.xpu.is_available():
+        torch.xpu.empty_cache()
+        # torch.xpu.ipc_collect()
 
     return video_audio_path, seed
 

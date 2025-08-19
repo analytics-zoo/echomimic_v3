@@ -523,7 +523,9 @@ class CLIPModel(ModelMixin, ConfigMixin, FromOriginalModelMixin):
         videos = self.transforms.transforms[-1](videos.mul_(0.5).add_(0.5))
 
         # forward
-        with torch.cuda.amp.autocast(dtype=self.dtype):
+        videos = videos.to("xpu")
+        self.model = self.model.to("xpu")
+        with torch.xpu.amp.autocast(dtype=self.dtype):
             out = self.model.visual(videos, use_31_block=True)
             return out
 

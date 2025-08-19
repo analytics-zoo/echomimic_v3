@@ -72,7 +72,7 @@ def flash_attention(
     """
     half_dtypes = (torch.float16, torch.bfloat16)
     assert dtype in half_dtypes
-    assert q.device.type == 'cuda' and q.size(-1) <= 256
+    assert q.device.type == 'xpu' and q.size(-1) <= 256
 
     # params
     b, lq, lk, out_dtype = q.size(0), q.size(1), k.size(1), q.dtype
@@ -431,7 +431,7 @@ def sinusoidal_embedding_1d(dim, position):
     return x
 
 
-@amp.autocast('cuda', enabled=False)
+@amp.autocast('xpu', enabled=False)
 def rope_params(max_seq_len, dim, theta=10000):
     assert dim % 2 == 0
     freqs = torch.outer(
@@ -442,7 +442,7 @@ def rope_params(max_seq_len, dim, theta=10000):
     return freqs
 
 # modified from https://github.com/thu-ml/RIFLEx/blob/main/riflex_utils.py
-@amp.autocast('cuda', enabled=False)
+@amp.autocast('xpu', enabled=False)
 def get_1d_rotary_pos_embed_riflex(
     pos: Union[np.ndarray, int],
     dim: int,
@@ -519,7 +519,7 @@ def get_resize_crop_region_for_grid(src, tgt_width, tgt_height):
 
     return (crop_top, crop_left), (crop_top + resize_height, crop_left + resize_width)
 
-@amp.autocast('cuda', enabled=False)
+@amp.autocast('xpu', enabled=False)
 def rope_apply(x, grid_sizes, freqs):
     n, c = x.size(2), x.size(3) // 2
 
@@ -532,6 +532,12 @@ def rope_apply(x, grid_sizes, freqs):
         seq_len = f * h * w
 
         # precompute multipliers
+        seq_len = int(seq_len)
+        f = int(f)
+        h = int(h)
+        w = int(w)
+        # print(i, " ", seq_len)
+        
         x_i = torch.view_as_complex(x[i, :seq_len].to(torch.float32).reshape(
             seq_len, n, -1, 2))
         freqs_i = torch.cat([
@@ -600,10 +606,10 @@ class WanSelfAttention(nn.Module):
         self.eps = eps
 
         # layers
-        self.q = nn.Linear(dim, dim)
-        self.k = nn.Linear(dim, dim)
-        self.v = nn.Linear(dim, dim)
-        self.o = nn.Linear(dim, dim)
+        self.q = nn.Linear(dim, dim).to(dtype=torch.float)
+        self.k = nn.Linear(dim, dim).to(dtype=torch.float)
+        self.v = nn.Linear(dim, dim).to(dtype=torch.float)
+        self.o = nn.Linear(dim, dim).to(dtype=torch.float)
         self.norm_q = WanRMSNorm(dim, eps=eps) if qk_norm else nn.Identity()
         self.norm_k = WanRMSNorm(dim, eps=eps) if qk_norm else nn.Identity()
 
@@ -619,6 +625,8 @@ class WanSelfAttention(nn.Module):
 
         # query, key, value function
         def qkv_fn(x):
+            # print(self.norm_q.weight.dtype)
+            # print(self.q.weight.dtype)
             q = self.norm_q(self.q(x.to(dtype))).view(b, s, n, d)
             k = self.norm_k(self.k(x.to(dtype))).view(b, s, n, d)
             v = self.v(x.to(dtype)).view(b, s, n, d)
@@ -743,8 +751,8 @@ class WanI2VCrossAttentionAudio(WanSelfAttention):
         # self.alpha = nn.Parameter(torch.zeros((1, )))
         self.norm_k_img = WanRMSNorm(dim, eps=eps) if qk_norm else nn.Identity()
 
-        self.k_audio = nn.Linear(dim, dim, bias=False)
-        self.v_audio = nn.Linear(dim, dim, bias=False)
+        self.k_audio = nn.Linear(dim, dim, bias=False).to("xpu")
+        self.v_audio = nn.Linear(dim, dim, bias=False).to("xpu")
         # print(dim, 'dim')
         # self.alpha = nn.Parameter(torch.zeros((1, )))
         self.norm_k_audio = WanRMSNorm(dim, eps=eps) if qk_norm else nn.Identity()
@@ -777,6 +785,8 @@ class WanI2VCrossAttentionAudio(WanSelfAttention):
         k_img = self.norm_k_img(self.k_img(context_img.to(dtype))).view(b, -1, n, d)
         v_img = self.v_img(context_img.to(dtype)).view(b, -1, n, d)
 
+        context_audio = context_audio.to("xpu")
+        # print(context_audio.device, " ", self.k_audio.weight.device, 'check device')
         k_audio = self.k_audio(context_audio.to(dtype))
         k_audio = self.norm_k_audio(k_audio) #bt, w, dims
 
@@ -793,7 +803,7 @@ class WanI2VCrossAttentionAudio(WanSelfAttention):
             k_lens=None
         )#bt,n, s, d
 
-        audio_mask = get_audio_mask(ip_mask, latent_t)
+        audio_mask = get_audio_mask(ip_mask, latent_t).to("xpu")
         # print(audio_mask.shape, audio_x.shape, 'check')
         if audio_mask.size(0) != audio_x.size(0):
             print(audio_mask.shape, audio_x.shape, 'check')
@@ -892,11 +902,20 @@ class WanAttentionBlock(nn.Module):
             grid_sizes(Tensor): Shape [B, 3], the second dimension contains (F, H, W)
             freqs(Tensor): Rope freqs, shape [1024, C / num_heads / 2]
         """
-        e = (self.modulation + e).chunk(6, dim=1)
+        e = (self.modulation.to("xpu") + e.to("xpu")).chunk(6, dim=1)
+        x = x.to("xpu")
+        for content in context:
+            if isinstance(content, torch.Tensor):
+                content = content.to("xpu")
+        if isinstance(context_lens, torch.Tensor):
+            context_lens = context_lens.to("xpu")
+        freqs = freqs.to("xpu")
+        grid_sizes = grid_sizes.to(dtype)
 
         # self-attention
         temp_x = self.norm1(x) * (1 + e[1]) + e[0]
         temp_x = temp_x.to(dtype)
+        
 
         y = self.self_attn(temp_x, seq_lens, grid_sizes, freqs, dtype)
         x = x + y * e[2]
@@ -913,6 +932,8 @@ class WanAttentionBlock(nn.Module):
             x = x + y * e[5]
             return x
 
+
+        # e = e.to("xpu")
         x = cross_attn_ffn(x, context, context_lens, e)
         return x
 
@@ -940,9 +961,12 @@ class Head(nn.Module):
             x(Tensor): Shape [B, L1, C]
             e(Tensor): Shape [B, C]
         """
+        device = x.device
+        x = x.to("xpu")
+        e = e.to("xpu")
         e = (self.modulation + e.unsqueeze(1)).chunk(2, dim=1)
         x = (self.head(self.norm(x) * (1 + e[1]) + e[0]))
-        return x
+        return x.to(device)
 
 
 class MLPProj(torch.nn.Module):
@@ -1207,10 +1231,11 @@ class WanTransformerAudioMask3DModel(ModelMixin, ConfigMixin, FromOriginalModelM
         # print(x[0].shape, 'ori_x.shape')
 
         if y is not None:
-            x = [torch.cat([u, v], dim=0) for u, v in zip(x, y)]
+            x = [torch.cat([u, v.to(u.device)], dim=0) for u, v in zip(x, y)]
 
         # embeddings
         # print(x[0].shape, 'x.shape')
+        x = [u.to(self.patch_embedding.weight.dtype).to(device) for u in x]
         x = [self.patch_embedding(u.unsqueeze(0)) for u in x]
         # print(x[0].shape, 'x.patah')
         """
@@ -1250,7 +1275,8 @@ class WanTransformerAudioMask3DModel(ModelMixin, ConfigMixin, FromOriginalModelM
         # print(x.shape, 'x.patahflatcatttttttt')
 
         # time embeddings
-        with amp.autocast('cuda', dtype=torch.float32):
+        t = t.to("cpu")
+        with amp.autocast('xpu', dtype=torch.float32):
             e = self.time_embedding(
                 sinusoidal_embedding_1d(self.freq_dim, t).float())
             e0 = self.time_projection(e).unflatten(1, (6, self.dim))
@@ -1261,6 +1287,8 @@ class WanTransformerAudioMask3DModel(ModelMixin, ConfigMixin, FromOriginalModelM
 
         context, context_audio, latent_t, ip_mask, audio_scale = context
 
+        context_audio = context_audio.to("cpu")
+        # self.audio2token = self.audio2token.to("xpu")
         context_audio = self.audio2token(context_audio)
         # print(context_audio.shape, '1268')
         pos_idx_ranges = split_audio_sequence(
@@ -1293,10 +1321,14 @@ class WanTransformerAudioMask3DModel(ModelMixin, ConfigMixin, FromOriginalModelM
                 for u in context
             ]))
 
+        self.img_emb = self.img_emb.to("xpu")
         if clip_fea is not None:
+            clip_fea = clip_fea.to("xpu")
             context_clip = self.img_emb(clip_fea)  # bs x 257 x dim
             # print(context_clip.shape, context.shape, 'contextshape'*3)
+            context = context.to("xpu")
             context = torch.concat([context_clip, context], dim=1)
+            context = context.to("xpu")
 
         # Context Parallel
         if self.sp_world_size > 1:
@@ -1364,7 +1396,9 @@ class WanTransformerAudioMask3DModel(ModelMixin, ConfigMixin, FromOriginalModelM
                             context_lens=context_lens,
                             dtype=dtype
                         )
+                        x = x.to(dtype=torch.float, device="xpu")
                         x = block(x, **kwargs)
+                        torch.xpu.empty_cache()
                     
                 if cond_flag:
                     self.teacache.previous_residual_cond = x.cpu() - ori_x if self.teacache.offload else x - ori_x
@@ -1619,4 +1653,9 @@ class WanTransformerAudioMask3DModel(ModelMixin, ConfigMixin, FromOriginalModelM
         print(f"### attn1 Parameters: {sum(params) / 1e6} M")
         
         model = model.to(torch_dtype)
+        model.time_embedding.to(torch.float)
+        model.time_projection.to(torch.float)
+        for block in model.blocks:
+            block.to(dtype=torch.float, device="xpu")
+        model.head.to(dtype=torch.float, device="xpu")
         return model

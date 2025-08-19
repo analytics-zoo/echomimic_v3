@@ -10,6 +10,11 @@ import math
 import datetime
 from functools import partial
 
+
+import intel_extension_for_pytorch
+import oneccl_bindings_for_pytorch
+
+
 import numpy as np
 import torch
 from PIL import Image
@@ -46,7 +51,7 @@ import random
 import gc
 
 parser = argparse.ArgumentParser() 
-parser.add_argument("--server_name", type=str, default="127.0.0.1", help="IP地址，局域网访问改为0.0.0.0")
+parser.add_argument("--server_name", type=str, default="0.0.0.0", help="IP地址，局域网访问改为0.0.0.0")
 parser.add_argument("--server_port", type=int, default=7891, help="使用端口")
 parser.add_argument("--share", action="store_true", help="是否启用gradio共享")
 parser.add_argument("--mcp_server", action="store_true", help="是否启用mcp服务")
@@ -54,12 +59,13 @@ parser.add_argument("--max_vram", type=float, default=0.9, help="占用显存最
 parser.add_argument("--compile", action="store_true", help="是否启用compile加速")
 args = parser.parse_args()
 
-if torch.cuda.is_available():
-    device = "cuda" 
-    if torch.cuda.get_device_capability()[0] >= 8:
-        dtype = torch.bfloat16
-    else:
-        dtype = torch.float16
+if torch.xpu.is_available():
+    device = "xpu" 
+    # if torch.xpu.get_device_capability()[0] >= 8:
+    #     dtype = torch.bfloat16
+    # else:
+    #     dtype = torch.float16
+    dtype = torch.bfloat16
 else:
     device = "cpu"
 
@@ -81,8 +87,8 @@ class Config:
 
         # Paths
         self.config_path = "config/config.yaml"
-        self.model_name = "models/Wan2.1-Fun-V1.1-1.3B-InP"
-        self.transformer_path = "models/transformer/diffusion_pytorch_model.safetensors"
+        self.model_name = "/llm/models/EchoMimicV3/Wan2.1-Fun-V1.1-1.3B-InP"
+        self.transformer_path = "/llm/models/EchoMimicV3/transformer/diffusion_pytorch_model.safetensors"
 
         # Sampler and audio settings
         self.sampler_name = "Flow_DPM++"
@@ -108,14 +114,14 @@ class Config:
         self.fps = 25
 
         # Test data paths
-        self.wav2vec_model_dir = "models/wav2vec2-base-960h"
+        self.wav2vec_model_dir = "/llm/models/EchoMimicV3/wav2vec2-base-960h"
 
 
 # --------------------- Helper Functions ---------------------
 def load_wav2vec_models(wav2vec_model_dir):
     """Load Wav2Vec models for audio feature extraction."""
     processor = Wav2Vec2Processor.from_pretrained(wav2vec_model_dir)
-    model = Wav2Vec2Model.from_pretrained(wav2vec_model_dir).eval().to("cuda")
+    model = Wav2Vec2Model.from_pretrained(wav2vec_model_dir).eval().to("xpu")
     model.requires_grad_(False)
     return processor, model
 
@@ -217,14 +223,14 @@ pipeline = WanFunInpaintAudioPipeline(
     scheduler=scheduler,
     clip_image_encoder=clip_image_encoder,
 )
-budgets = int(torch.cuda.get_device_properties(0).total_memory/1048576 * args.max_vram)
-print(f"自动调整最大显存占用为{budgets}MB")
-offload.profile(
-    pipeline, 
-    profile_type.LowRAM_HighVRAM, 
-    budgets={'*':budgets}, 
-    compile=True if args.compile else False,
-)
+# budgets = int(torch.xpu.get_device_properties(0).total_memory/1048576 * args.max_vram)
+# print(f"自动调整最大显存占用为{budgets}MB")
+# offload.profile(
+#     pipeline, 
+#     profile_type.LowRAM_HighVRAM, 
+#     budgets={'*':budgets}, 
+#     compile=True if args.compile else False,
+# )
 
 # Enable TeaCache if required
 if config.enable_teacache:
@@ -388,9 +394,9 @@ def generate(
     video_clip.write_videofile(video_audio_path, codec="libx264", audio_codec="aac", threads=2)
 
     gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
-        torch.cuda.ipc_collect()
+    if torch.xpu.is_available():
+        torch.xpu.empty_cache()
+        # torch.xpu.ipc_collect()
 
     return video_audio_path, seed
 
@@ -434,7 +440,9 @@ with gr.Blocks(theme=gr.themes.Base()) as demo:
     )
         
 
+from xpu_convert import convert_to_xpu
 if __name__ == "__main__": 
+    convert_to_xpu()
     demo.launch(
         server_name=args.server_name, 
         server_port=args.server_port,

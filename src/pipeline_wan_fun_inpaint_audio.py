@@ -333,7 +333,8 @@ class WanFunInpaintAudioPipeline(DiffusionPipeline):
         )
 
         if latents is None:
-            latents = randn_tensor(shape, generator=generator, device=device, dtype=dtype)
+            # latents = randn_tensor(shape, generator=generator, device=device, dtype=dtype)
+            latents = randn_tensor(shape, device=device, dtype=dtype)
         else:
             latents = latents.to(device)
 
@@ -348,6 +349,7 @@ class WanFunInpaintAudioPipeline(DiffusionPipeline):
         # resize the mask to latents shape as we concatenate the mask to the latents
         # we do that before converting to dtype to avoid breaking in case we're using cpu_offload
         # and half precision
+        device = "cpu"
 
         if mask is not None:
             mask = mask.to(device=device, dtype=self.vae.dtype)
@@ -706,6 +708,8 @@ class WanFunInpaintAudioPipeline(DiffusionPipeline):
                     masked_video_latents_input = (
                         torch.cat([masked_video_latents] * 3) if do_classifier_free_guidance else masked_video_latents
                     )
+                    masked_video_latents_input = masked_video_latents_input.to(device)
+                    mask_input = mask_input.to(device)
                     y = torch.cat([mask_input, masked_video_latents_input], dim=1).to(device, weight_dtype) 
 
                 clip_context_input = (
@@ -716,7 +720,7 @@ class WanFunInpaintAudioPipeline(DiffusionPipeline):
                 timestep = t.expand(latent_model_input.shape[0])
 
                 # predict noise model_output
-                with torch.cuda.amp.autocast(dtype=weight_dtype):
+                with torch.xpu.amp.autocast(dtype=weight_dtype):
                     noise_pred = self.transformer(
                         x=latent_model_input,
                         context=(in_prompt_embeds, audio_embeds, latent_model_input.shape[2], ip_mask, audio_scale),

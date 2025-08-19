@@ -10,6 +10,9 @@ import math
 import datetime
 from functools import partial
 
+import intel_extension_for_pytorch
+import oneccl_bindings_for_pytorch
+
 import numpy as np
 import torch
 from PIL import Image
@@ -57,8 +60,9 @@ class Config:
 
         # Paths
         self.config_path = "config/config.yaml"
-        self.model_name = "models/Wan2.1-Fun-V1.1-1.3B-InP"
-        self.transformer_path = "models/transformer/diffusion_pytorch_model.safetensors"
+        self.model_name = "/llm/models/EchoMimicV3/Wan2.1-Fun-V1.1-1.3B-InP"
+        self.transformer_path = "/llm/models/EchoMimicV3/transformer/diffusion_pytorch_model.safetensors"
+        self.wav2vec_model_dir = "/llm/models/EchoMimicV3/wav2vec2-base-960h"
         self.vae_path = None
 
         # Sampler and audio settings
@@ -72,7 +76,7 @@ class Config:
         # Inference parameters
         self.negative_prompt = "Gesture is bad. Gesture is unclear. Strange and twisted hands. Bad hands. Bad fingers. Unclear and blurry hands. 手部快速摆动, 手指频繁抽搐, 夸张手势, 重复机械性动作."#Unclear gestures, broken hands, more than five fingers on one hand, extra fingers, fused fingers. "# Strange body and strange trajectory. Distortion.  "
 
-        self.partial_video_length = 113
+        self.partial_video_length = 49
         self.overlap_video_length = 8
         self.neg_scale = 1.5
         self.neg_steps = 2
@@ -85,9 +89,9 @@ class Config:
         self.lora_weight = 1.0
 
         # Model settings
-        self.weight_dtype = torch.bfloat16
+        self.weight_dtype = torch.float16
         self.sample_size = [768, 768]
-        self.fps = 25
+        self.fps = 5
 
         # Test data paths
         self.base_dir = "datasets/echomimicv3_demos/"
@@ -100,7 +104,7 @@ class Config:
             '2025-07-14-7113','2025-07-14-7335',
             'demo_ch_man_01','demo_ch_woman_04',
             ]
-        self.wav2vec_model_dir = "models/wav2vec2-base-960h"
+        
         self.save_path = "outputs"
 
 
@@ -220,7 +224,8 @@ def main():
         scheduler=scheduler,
         clip_image_encoder=clip_image_encoder,
     )
-    pipeline.to(device=device)
+    print(pipeline)
+    # pipeline.to(device=device)
 
     # Enable TeaCache if required
     if config.enable_teacache:
@@ -374,7 +379,7 @@ def main():
             last_frames = init_frames + partial_video_length
 
             del input_video, input_video_mask, partial_audio_embeds
-            torch.cuda.empty_cache()  # Release unused memory
+            torch.xpu.empty_cache()  # Release unused memory
             
 
         # Save generated video

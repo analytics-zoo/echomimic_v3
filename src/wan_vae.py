@@ -39,7 +39,7 @@ class CausalConv3d(nn.Conv3d):
             padding[4] -= cache_x.shape[2]
         x = F.pad(x, padding)
 
-        return super().forward(x)
+        return super().forward(x.to(self.weight.device))
 
 
 class RMS_norm(nn.Module):
