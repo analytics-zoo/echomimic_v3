@@ -606,10 +606,10 @@ class WanSelfAttention(nn.Module):
         self.eps = eps
 
         # layers
-        self.q = nn.Linear(dim, dim).to(dtype=torch.float)
-        self.k = nn.Linear(dim, dim).to(dtype=torch.float)
-        self.v = nn.Linear(dim, dim).to(dtype=torch.float)
-        self.o = nn.Linear(dim, dim).to(dtype=torch.float)
+        self.q = nn.Linear(dim, dim).to(dtype=torch.bfloat16)
+        self.k = nn.Linear(dim, dim).to(dtype=torch.bfloat16)
+        self.v = nn.Linear(dim, dim).to(dtype=torch.bfloat16)
+        self.o = nn.Linear(dim, dim).to(dtype=torch.bfloat16)
         self.norm_q = WanRMSNorm(dim, eps=eps) if qk_norm else nn.Identity()
         self.norm_k = WanRMSNorm(dim, eps=eps) if qk_norm else nn.Identity()
 
@@ -623,6 +623,7 @@ class WanSelfAttention(nn.Module):
         """
         b, s, n, d = *x.shape[:2], self.num_heads, self.head_dim
 
+        dtype = torch.bfloat16
         # query, key, value function
         def qkv_fn(x):
             # print(self.norm_q.weight.dtype)
@@ -962,8 +963,9 @@ class Head(nn.Module):
             e(Tensor): Shape [B, C]
         """
         device = x.device
-        x = x.to("xpu")
-        e = e.to("xpu")
+        x = x.to(dtype=torch.bfloat16, device="xpu")
+        e = e.to(dtype=torch.bfloat16, device="xpu")
+        self.modulation = self.modulation.to(torch.bfloat16)
         e = (self.modulation + e.unsqueeze(1)).chunk(2, dim=1)
         x = (self.head(self.norm(x) * (1 + e[1]) + e[0]))
         return x.to(device)
@@ -1387,6 +1389,7 @@ class WanTransformerAudioMask3DModel(ModelMixin, ConfigMixin, FromOriginalModelM
                         )
                     else:
                         # arguments
+                        dtype = torch.bfloat16
                         kwargs = dict(
                             e=e0,
                             seq_lens=seq_lens,
@@ -1396,7 +1399,8 @@ class WanTransformerAudioMask3DModel(ModelMixin, ConfigMixin, FromOriginalModelM
                             context_lens=context_lens,
                             dtype=dtype
                         )
-                        x = x.to(dtype=torch.float, device="xpu")
+                        x = x.to(dtype=torch.bfloat16, device="xpu")
+                        
                         x = block(x, **kwargs)
                         torch.xpu.empty_cache()
                     
@@ -1656,6 +1660,9 @@ class WanTransformerAudioMask3DModel(ModelMixin, ConfigMixin, FromOriginalModelM
         model.time_embedding.to(torch.float)
         model.time_projection.to(torch.float)
         for block in model.blocks:
-            block.to(dtype=torch.float, device="xpu")
-        model.head.to(dtype=torch.float, device="xpu")
+            block.to(dtype=torch.bfloat16, device="xpu")
+            block.norm1.to(torch.float)
+            block.norm2.to(torch.float)
+            block.norm3.to(torch.float)
+        model.head.to(dtype=torch.bfloat16, device="xpu")
         return model
